@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 355
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,7 +31,9 @@ jobs:
           SET: ${{ inputs.set }}
         run: |
           [[ "$SET" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { echo "::error::bad set name"; exit 1; }
-          python3 -I scripts/set.py outputs "sets/$SET.json" >> "$GITHUB_OUTPUT"
+          out=$(python3 -I scripts/set.py outputs "sets/$SET.json")
+          grep -qxF "name=$SET" <<< "$out" || { echo "::error::sets/$SET.json names another set"; exit 1; }
+          echo "$out" >> "$GITHUB_OUTPUT"
       - name: Install the toolchain
         env:
           URL: ${{ steps.set.outputs.toolchain_url }}
@@ -85,3 +89,48 @@ jobs:
           name: metrics-${{ inputs.set }}
           path: ${{ runner.temp }}/metrics.txt
           retention-days: 30
+      - name: Pack
+        env:
+          SET: ${{ inputs.set }}
+        run: |
+          start=$(date +%s)
+          scripts/pack.sh "$RUNNER_TEMP/lib" "sets/$SET.json" "$GITHUB_SHA" "$RUNNER_TEMP/out"
+          echo "packed in $(( $(date +%s) - start ))s"
+          ls -l "$RUNNER_TEMP/out"
+          echo "packed files by kind (count, bytes):"
+          cat "$RUNNER_TEMP/out/$SET".tar.zst.part* | zstd -dc | tar -tvf - \
+            | awk '{b=$6; sub(/.*\//, "", b); sub(/^[^.]*\./, "", b); n[b]++; z[b]+=$3; t+=$3} END {for (k in n) print k, n[k], z[k]; print "total", t}'
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/out/*
+          predicate-type: https://verificationalliance.org/attestations/reference-set/v1
+          predicate: '{"set": "${{ steps.set.outputs.name }}"}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: set-${{ inputs.set }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: set-${{ inputs.set }}
+          path: ${{ runner.temp }}/out
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SET: ${{ inputs.set }}
+        run: |
+          tag="set-$SET-${GITHUB_SHA:0:12}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$SET (builder ${GITHUB_SHA:0:12})" --notes "Built from source by build.yml at $GITHUB_SHA." \
+            "$RUNNER_TEMP/out"/*
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[] | .name + " " + (.size | tostring)'
