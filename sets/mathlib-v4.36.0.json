@@ -1,0 +1,56 @@
+{
+ "name": "mathlib-v4.36.0",
+ "toolchain": {
+  "version": "v4.36.0",
+  "url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst",
+  "sha256": "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+ },
+ "root": {
+  "name": "mathlib",
+  "url": "https://github.com/leanprover-community/mathlib4",
+  "tag": "v4.36.0",
+  "rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+ },
+ "packages": [
+  {
+   "name": "plausible",
+   "url": "https://github.com/leanprover-community/plausible",
+   "rev": "054b228ce0ac61d767c6e71ba73a24728f191b72"
+  },
+  {
+   "name": "LeanSearchClient",
+   "url": "https://github.com/leanprover-community/LeanSearchClient",
+   "rev": "4fb58e749ef3fc0395fe274f6cab70c2ea85f1c9"
+  },
+  {
+   "name": "importGraph",
+   "url": "https://github.com/leanprover-community/import-graph",
+   "rev": "8370c640afcd1cc3fb1cb9bf1560cc66eafee5e0"
+  },
+  {
+   "name": "proofwidgets",
+   "url": "https://github.com/leanprover-community/ProofWidgets4",
+   "rev": "2f0f3520daeac2d9310ff25b7a877a0e5cdaa203"
+  },
+  {
+   "name": "aesop",
+   "url": "https://github.com/leanprover-community/aesop",
+   "rev": "66ff77cf0c4c898799e4b94d14db55f7a02d0c5a"
+  },
+  {
+   "name": "Qq",
+   "url": "https://github.com/leanprover-community/quote4",
+   "rev": "ff055a2fcc835935e0ae607339b455a5f5896b4b"
+  },
+  {
+   "name": "batteries",
+   "url": "https://github.com/leanprover-community/batteries",
+   "rev": "b4b25a3886a16daacaf6615c2eea7170a6e8f458"
+  },
+  {
+   "name": "Cli",
+   "url": "https://github.com/leanprover/lean4-cli",
+   "rev": "50810f72af7618bee62fe9800dc26e806c188703"
+  }
+ ]
+}
