@@ -1,0 +1,87 @@
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      set:
+        description: "A reference set in sets/, without .json (e.g. mathlib-v4.36.0)"
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h / | tail -1
+      - name: Read the set
+        id: set
+        env:
+          SET: ${{ inputs.set }}
+        run: |
+          [[ "$SET" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { echo "::error::bad set name"; exit 1; }
+          python3 -I scripts/set.py outputs "sets/$SET.json" >> "$GITHUB_OUTPUT"
+      - name: Install the toolchain
+        env:
+          URL: ${{ steps.set.outputs.toolchain_url }}
+          SHA: ${{ steps.set.outputs.toolchain_sha256 }}
+        run: |
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" "$URL"
+          echo "$SHA  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP/lean" --strip-components=1
+          rm "$RUNNER_TEMP/lean.tar.zst"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Fetch the library at its pinned commit
+        env:
+          URL: ${{ steps.set.outputs.root_url }}
+          REV: ${{ steps.set.outputs.root_rev }}
+          TAG: ${{ steps.set.outputs.root_tag }}
+          VERSION: ${{ steps.set.outputs.toolchain_version }}
+          SET: ${{ inputs.set }}
+        run: |
+          tagged=$(git ls-remote "$URL" "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v t="refs/tags/$TAG" '$2==t"^{}"{p=$1} $2==t{l=$1} END{print (p!="" ? p : l)}')
+          [[ "$tagged" == "$REV" ]] || { echo "::error::tag $TAG is $tagged, the set pins $REV"; exit 1; }
+          git init -q "$RUNNER_TEMP/lib" && cd "$RUNNER_TEMP/lib"
+          git fetch -q --depth 1 "$URL" "$REV" && git checkout -q FETCH_HEAD
+          python3 -I "$GITHUB_WORKSPACE/scripts/set.py" manifest "$GITHUB_WORKSPACE/sets/$SET.json" lake-manifest.json
+          [[ "$(cat lean-toolchain)" == "leanprover/lean4:$VERSION" ]] || { echo "::error::the library asks for $(cat lean-toolchain)"; exit 1; }
+      - name: Build from source
+        working-directory: ${{ runner.temp }}/lib
+        run: |
+          start=$(date +%s)
+          /usr/bin/time -v -o "$RUNNER_TEMP/time.log" lake build > "$RUNNER_TEMP/build.log" 2>&1 && status=0 || status=$?
+          grep -E "^(error|✖)" "$RUNNER_TEMP/build.log" | head -50 || true
+          echo "wall_seconds=$(( $(date +%s) - start ))" > "$RUNNER_TEMP/metrics.txt"
+          echo "lake_status=$status" >> "$RUNNER_TEMP/metrics.txt"
+          if grep -qiE "downloading|fetching .*release|cloud release" "$RUNNER_TEMP/build.log"; then
+            echo "::error::a package downloaded a prebuilt release"; echo "release_download=yes" >> "$RUNNER_TEMP/metrics.txt"; exit 1
+          fi
+          exit "$status"
+      - name: Record what it took
+        if: always()
+        working-directory: ${{ runner.temp }}/lib
+        run: |
+          {
+            grep -E "Maximum resident set size|Elapsed \(wall|User time|System time" "$RUNNER_TEMP/time.log" || true
+            echo "disk_root: $(df -h / | tail -1)"
+            echo "lib_lake: $(du -sh .lake 2>/dev/null | cut -f1)"
+            echo "oleans: $(find . -name '*.olean' 2>/dev/null | wc -l) files, $(find . -name '*.olean' -print0 2>/dev/null | du -ch --files0-from=- 2>/dev/null | tail -1 | cut -f1)"
+            echo "modules_built: $(grep -c 'Built ' "$RUNNER_TEMP/build.log" || true)"
+          } >> "$RUNNER_TEMP/metrics.txt"
+          cat "$RUNNER_TEMP/metrics.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: metrics-${{ inputs.set }}
+          path: ${{ runner.temp }}/metrics.txt
+          retention-days: 30
