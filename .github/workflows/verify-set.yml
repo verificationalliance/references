@@ -1,0 +1,95 @@
+name: verify-set
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The set's release tag (e.g. set-mathlib-v4.36.0-0123456789ab)"
+        required: true
+        type: string
+      set:
+        description: "The set, as in sets/ without .json (e.g. mathlib-v4.36.0)"
+        required: true
+        type: string
+      digest:
+        description: "The builder commit that signed the set, in full"
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the set
+        id: set
+        env:
+          SET: ${{ inputs.set }}
+        run: |
+          [[ "$SET" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { echo "::error::bad set name"; exit 1; }
+          python3 -I scripts/set.py outputs "sets/$SET.json" >> "$GITHUB_OUTPUT"
+      - name: Install the toolchain
+        env:
+          URL: ${{ steps.set.outputs.toolchain_url }}
+          SHA: ${{ steps.set.outputs.toolchain_sha256 }}
+        run: |
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" "$URL"
+          echo "$SHA  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP/lean" --strip-components=1
+          rm "$RUNNER_TEMP/lean.tar.zst"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Fetch, verify and unpack the set
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SET: ${{ inputs.set }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          before=$(df -B1 --output=used / | tail -1)
+          scripts/fetch.sh "$TAG" "$SET" "$RUNNER_TEMP/set" "$DIGEST" > "$RUNNER_TEMP/fetch.out" 2> "$RUNNER_TEMP/fetch.log" \
+            && status=0 || status=$?
+          cat "$RUNNER_TEMP/fetch.log"
+          [[ $status == 0 ]] || { echo "::error::fetch.sh exited $status"; exit 1; }
+          lean_path=$(sed -n 's/^LEAN_PATH=//p' "$RUNNER_TEMP/fetch.out")
+          [[ -n "$lean_path" ]] || { echo "::error::fetch.sh printed no LEAN_PATH"; exit 1; }
+          echo "lean_path=$lean_path" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $SET from $TAG"
+            echo '```'
+            grep '^fetch: ' "$RUNNER_TEMP/fetch.log"
+            echo "set on disk: $(du -sb "$RUNNER_TEMP/set" | cut -f1) bytes ($(du -sh "$RUNNER_TEMP/set" | cut -f1))"
+            echo "root disk used by the step: $(( $(df -B1 --output=used / | tail -1) - before )) bytes; now $(df -h / | tail -1)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Load the set and print an axiom list
+        env:
+          SET_LEAN_PATH: ${{ steps.fetch.outputs.lean_path }}
+        run: |
+          # lean searches LEAN_PATH, then its own lib/lean; naming the toolchain's library keeps that explicit
+          export LEAN_PATH="$SET_LEAN_PATH:$RUNNER_TEMP/lean/lib/lean"
+          /usr/bin/time -v -o "$RUNNER_TEMP/probe-time.log" lean probe/Probe.lean > "$RUNNER_TEMP/probe.out" 2>&1 \
+            && status=0 || status=$?
+          cat "$RUNNER_TEMP/probe.out"
+          [[ $status == 0 ]] || { echo "::error::lean exited $status"; exit 1; }
+          line=$(grep -oE "'Nat\.Prime\.two_le' (depends on axioms: \[[^]]*\]|does not depend on any axioms)" "$RUNNER_TEMP/probe.out") \
+            || { echo "::error::lean printed no axiom list for Nat.Prime.two_le"; exit 1; }
+          if [[ "$line" == *"depends on axioms"* ]]; then
+            list=${line#*[}; list=${list%]}
+            for a in ${list//,/ }; do
+              case "$a" in propext|Classical.choice|Quot.sound) ;; *) echo "::error::non-standard axiom $a"; exit 1 ;; esac
+            done
+          fi
+          {
+            echo '```'
+            echo "$line"
+            grep -E "Elapsed \(wall|Maximum resident" "$RUNNER_TEMP/probe-time.log" | sed 's/^\t//'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
